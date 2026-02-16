@@ -185,4 +185,29 @@ SortDescription extractSortDescription(const QueryTreeNodePtr & order_by_node, c
     return sort_column_description;
 }
 
+
+SortDescription extractSortDescriptionFromWithCluster(const QueryTreeNodePtr & group_by_node, const PlannerContext & planner_context)
+{
+    auto & group_by_list_node = group_by_node->as<ListNode &>();
+
+    SortDescription sort_column_description;
+    sort_column_description.reserve(group_by_list_node.getNodes().size());
+
+    for (const auto & group_node : group_by_list_node.getNodes())
+    {
+        auto column_name = calculateActionNodeName(group_node, planner_context);
+
+        int direction = 1; 
+        int nulls_direction = direction;
+
+        sort_column_description.emplace_back(column_name, direction, nulls_direction, nullptr /*collator*/);
+    }
+
+    const auto & settings = planner_context.getQueryContext()->getSettingsRef();
+    sort_column_description.compile_sort_description = settings[Setting::compile_sort_description];
+    sort_column_description.min_count_to_compile_sort_description = settings[Setting::min_count_to_compile_sort_description];
+
+    return sort_column_description;
+}
+
 }

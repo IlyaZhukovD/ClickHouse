@@ -1,6 +1,7 @@
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Interpreters/FullSortingMergeJoin.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
+#include <Processors/QueryPlan/AggregatingWithClusterStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FillingStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
@@ -70,6 +71,7 @@ public:
             || typeid_cast<FillingStep *>(current_step) /// (5) if ORDER BY is with FILL WITH, it is non-removable
             || typeid_cast<SortingStep *>(current_step) /// (6) ORDER BY will change order of previous sorting
             || typeid_cast<AggregatingStep *>(current_step) /// (7) aggregation change order
+            || typeid_cast<AggregatingWithClusterStep *>(current_step) /// (8) WITH CLUSTER depends on exact row order
             )
         {
             logStep("nodes_affect_order/push", current_node);
@@ -193,6 +195,10 @@ private:
             if (next_sorting->getType() == SortingStep::Type::Full)
                 return true;
         }
+
+        /// (3) WITH CLUSTER
+        if (typeid_cast<const AggregatingWithClusterStep *>(step_affect_order))
+            return false;
 
         return false;
     }

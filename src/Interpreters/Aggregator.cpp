@@ -1451,7 +1451,7 @@ void Aggregator::executeAggregateInstructions(
         else
         {
             auto add_into_aggregate_states_function = compiled_aggregate_functions_holder->compiled_aggregate_functions.add_into_aggregate_states_function;
-            add_into_aggregate_states_function(row_begin, row_end, columns_data.data(), places);
+            add_into_aggregate_states_function(row_begin, row_end, columns_data.data(), places); //имеено тут выполняется сама компиляция кода
         }
     }
 #endif
