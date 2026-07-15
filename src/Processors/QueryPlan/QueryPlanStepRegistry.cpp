@@ -42,6 +42,7 @@ void registerUnionStep(QueryPlanStepRegistry & registry);
 void registerDistinctStep(QueryPlanStepRegistry & registry);
 void registerSortingStep(QueryPlanStepRegistry & registry);
 void registerAggregatingStep(QueryPlanStepRegistry & registry);
+void registerAggregatingWithClusterStep(QueryPlanStepRegistry & registry);
 void registerMergingAggregatedStep(QueryPlanStepRegistry & registry);
 void registerArrayJoinStep(QueryPlanStepRegistry & registry);
 void registerLimitByStep(QueryPlanStepRegistry & registry);
@@ -69,6 +70,7 @@ void QueryPlanStepRegistry::registerPlanSteps()
     registerDistinctStep(registry);
     registerSortingStep(registry);
     registerAggregatingStep(registry);
+    registerAggregatingWithClusterStep(registry);
     registerMergingAggregatedStep(registry);
     registerArrayJoinStep(registry);
     registerLimitByStep(registry);

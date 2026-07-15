@@ -36,6 +36,7 @@
 #include <Processors/QueryPlan/NegativeOffsetStep.h>
 #include <Processors/QueryPlan/ExtremesStep.h>
 #include <Processors/QueryPlan/TotalsHavingStep.h>
+#include <Processors/QueryPlan/AggregatingWithClusterStep.h>
 #include <Processors/QueryPlan/RollupStep.h>
 #include <Processors/QueryPlan/CubeStep.h>
 #include <Processors/QueryPlan/LimitByStep.h>
@@ -166,6 +167,7 @@ namespace ErrorCodes
 
 namespace
 {
+constexpr auto CLUSTER_ID_COLUMN_NAME = "__cluster_id";
 
 /** Check that table and table function table expressions from planner context support transactions.
   *
@@ -429,6 +431,7 @@ public:
             && !query_node.isGroupByWithTotals() && !query_node.isGroupByWithRollup() && !query_node.isGroupByWithCube();
         aggregation_with_rollup_or_cube_or_grouping_sets = query_node.isGroupByWithRollup() || query_node.isGroupByWithCube() ||
             query_node.isGroupByWithGroupingSets();
+        
         aggregation_should_produce_results_in_order_of_bucket_number
             = query_processing_info.getToStage() == QueryProcessingStage::WithMergeableState
             && (settings[Setting::distributed_aggregation_memory_efficient] || settings[Setting::enable_memory_bound_merging_of_aggregation_results]);
@@ -437,6 +440,11 @@ public:
         query_has_with_totals_in_any_subquery_in_join_tree = queryHasWithTotalsInAnySubqueryInJoinTree(query_tree);
 
         sort_description = extractSortDescription(query_node.getOrderByNode(), *planner_context);
+
+        if (query_node.isGroupByWithCluster()) {
+            sort_description_for_group_with_cluster = extractSortDescriptionFromWithCluster(query_node.getGroupByNode(), *planner_context);
+            cluster_distance = std::get<0>(getLimitOffsetValue(query_node.getGroupByWithCluster()->as<ConstantNode &>().getValue()));
+        }
 
         if (query_node.hasLimit())
         {
@@ -507,7 +515,9 @@ public:
     bool query_has_array_join_in_join_tree = false;
     bool query_has_with_totals_in_any_subquery_in_join_tree = false;
     SortDescription sort_description;
+    SortDescription sort_description_for_group_with_cluster;
     UInt64 limit_length = 0;
+    UInt64 cluster_distance = 0;
     UInt64 limit_offset = 0;
     Float64 fractional_limit = 0;
     Float64 fractional_offset = 0;
@@ -898,6 +908,26 @@ void addSortingStep(QueryPlan & query_plan,
         query_analysis_result.partial_sorting_limit,
         sort_settings);
     sorting_step->setStepDescription("Sorting for ORDER BY");
+    query_plan.addStep(std::move(sorting_step));
+}
+
+void addSortingStepForGroupWithCluster(QueryPlan & query_plan,
+    const QueryAnalysisResult & query_analysis_result,
+    const PlannerContextPtr & planner_context)
+{
+    const auto & sort_description = query_analysis_result.sort_description_for_group_with_cluster;
+    const auto & query_context = planner_context->getQueryContext();
+    SortingStep::Settings sort_settings(query_context->getSettingsRef());
+
+    /// WITH CLUSTER relies on strict adjacent-order semantics.
+    /// Partial sorting (LIMIT pushdown) breaks cluster boundary detection.
+    constexpr UInt64 no_partial_sort_limit = 0;
+    auto sorting_step = std::make_unique<SortingStep>(
+        query_plan.getCurrentHeader(),
+        sort_description,
+        no_partial_sort_limit,
+        sort_settings);
+    sorting_step->setStepDescription("Sorting for group by with cluster");
     query_plan.addStep(std::move(sorting_step));
 }
 
@@ -1973,7 +2003,74 @@ void Planner::buildPlanForQueryNode()
                     "Before GROUP BY",
                     useful_sets);
 
-            addAggregationStep(query_plan, aggregation_analysis_result, query_analysis_result, planner_context, select_query_info);
+            AggregationAnalysisResult aggregation_analysis_result_for_step = aggregation_analysis_result;
+            String cluster_key_name_for_output;
+            DataTypePtr cluster_key_type_for_output;
+            if (aggregation_analysis_result.group_by_with_cluster)
+            {
+                if (aggregation_analysis_result.aggregation_keys.empty())
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "WITH CLUSTER requires at least one GROUP BY key");
+
+                if (aggregation_analysis_result.aggregation_keys.size() != 1)
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "WITH CLUSTER currently supports exactly one GROUP BY key");
+
+                if (!aggregation_analysis_result.grouping_sets_parameters_list.empty())
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "WITH CLUSTER is not supported with GROUPING SETS, ROLLUP or CUBE");
+
+                if (query_analysis_result.cluster_distance == 0)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "WITH CLUSTER distance must be greater than zero");
+
+                const String & cluster_key_name = aggregation_analysis_result.aggregation_keys.front();
+                cluster_key_name_for_output = cluster_key_name;
+                cluster_key_type_for_output = query_plan.getCurrentHeader()->getByName(cluster_key_name).type;
+                addSortingStepForGroupWithCluster(query_plan, query_analysis_result, planner_context);
+
+                size_t post_cluster_output_streams = 1;
+                if (!settings[Setting::force_aggregation_in_order]
+                    && !query_analysis_result.aggregation_should_produce_results_in_order_of_bucket_number
+                    && settings[Setting::max_threads] > 1)
+                {
+                    post_cluster_output_streams = settings[Setting::max_threads];
+                }
+
+                query_plan.addStep(std::make_unique<AggregatingWithClusterStep>(
+                    query_plan.getCurrentHeader(),
+                    query_analysis_result.cluster_distance,
+                    cluster_key_name,
+                    settings[Setting::max_threads],
+                    post_cluster_output_streams
+                ));
+
+                aggregation_analysis_result_for_step.aggregation_keys = {CLUSTER_ID_COLUMN_NAME};
+            }
+
+            addAggregationStep(query_plan, aggregation_analysis_result_for_step, query_analysis_result, planner_context, select_query_info);
+
+            if (aggregation_analysis_result.group_by_with_cluster)
+            {
+                auto rename_actions = std::make_shared<ActionsAndProjectInputsFlag>();
+                rename_actions->dag = ActionsDAG(query_plan.getCurrentHeader()->getColumnsWithTypeAndName());
+                rename_actions->dag.getOutputs().clear();
+
+                for (const auto & input : rename_actions->dag.getInputs())
+                {
+                    if (input->result_name == CLUSTER_ID_COLUMN_NAME)
+                    {
+                        const auto * casted = &rename_actions->dag.addCast(
+                            *input,
+                            cluster_key_type_for_output,
+                            cluster_key_name_for_output,
+                            planner_context->getQueryContext());
+                        rename_actions->dag.getOutputs().push_back(casted);
+                    }
+                    else
+                        rename_actions->dag.getOutputs().push_back(input);
+                }
+
+                auto rename_step = std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(rename_actions->dag));
+                rename_step->setStepDescription("Rename cluster key");
+                query_plan.addStep(std::move(rename_step));
+            }
         }
 
         /** If we have aggregation, we can't execute any later-stage
@@ -2277,4 +2374,3 @@ void Planner::addStorageLimits(const StorageLimitsList & limits)
 }
 
 }
-

@@ -39,6 +39,7 @@ struct AggregationAnalysisResult
     AggregateDescriptions aggregate_descriptions;
     GroupingSetsParamsList grouping_sets_parameters_list;
     bool group_by_with_constant_keys = false;
+    bool group_by_with_cluster = false;
 };
 
 struct WindowAnalysisResult

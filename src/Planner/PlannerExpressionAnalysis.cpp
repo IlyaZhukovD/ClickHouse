@@ -282,6 +282,11 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
     if (aggregation_keys.empty() && aggregates_descriptions.empty())
         return {};
 
+    bool group_by_with_cluster = false;
+    if (query_node.hasGroupByWithCluster()) 
+        group_by_with_cluster = true;
+    
+
     /** For non ordinary GROUP BY we add virtual __grouping_set column
       * With set number, which is used as an additional key at the stage of merging aggregating data.
       */
@@ -300,6 +305,7 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
     aggregation_analysis_result.aggregate_descriptions = std::move(aggregates_descriptions);
     aggregation_analysis_result.grouping_sets_parameters_list = std::move(grouping_sets_parameters_list);
     aggregation_analysis_result.group_by_with_constant_keys = group_by_with_constant_keys;
+    aggregation_analysis_result.group_by_with_cluster = group_by_with_cluster;
 
     return aggregation_analysis_result;
 }

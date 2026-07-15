@@ -48,6 +48,7 @@ void ASTSelectQuery::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliase
     hash_state.update(group_by_with_totals);
     hash_state.update(group_by_with_rollup);
     hash_state.update(group_by_with_cube);
+    hash_state.update(group_by_with_cluster);
     hash_state.update(limit_with_ties);
     hash_state.update(group_by_all);
     hash_state.update(order_by_all);
@@ -139,6 +140,12 @@ void ASTSelectQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & s, Fo
         ? groupBy()->format(ostr, s, state, nested_frame)
         : groupBy()->as<ASTExpressionList &>().formatImplMultiline(ostr, s, state, nested_frame);
         ostr << ")";
+    }
+
+    if (withCluster())
+    {
+        ostr << s.nl_or_ws << indent_str << (s.one_line ? "" : "    ") << "WITH CLUSTER ";
+        withCluster()->format(ostr, s, state, frame);
     }
 
     if (group_by_with_rollup)
@@ -525,6 +532,7 @@ void ASTSelectQuery::normalizeChildrenOrder()
         Expression::PREWHERE,
         Expression::WHERE,
         Expression::GROUP_BY,
+        Expression::WITH_CLUSTER,
         Expression::HAVING,
         Expression::WINDOW,
         Expression::QUALIFY,
